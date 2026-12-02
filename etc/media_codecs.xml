@@ -79,4 +79,17 @@ Only the three quirks included above are recognized at this point:
     <Settings>
         <Setting name="max-video-encoder-input-buffers" value="12" />
     </Settings>
+    <Decoders>
+        <!-- Allow 1080p60 AV1 on Trogdor's software decoders. -->
+        <MediaCodec name="c2.android.av1-dav1d.decoder" type="video/av01" update="true">
+            <Variant name="!slow-cpu">
+                <Limit name="blocks-per-second" range="1-491520" />
+            </Variant>
+        </MediaCodec>
+        <MediaCodec name="c2.android.av1.decoder" type="video/av01" update="true">
+            <Variant name="!slow-cpu">
+                <Limit name="blocks-per-second" range="1-491520" />
+            </Variant>
+        </MediaCodec>
+    </Decoders>
 </MediaCodecs>

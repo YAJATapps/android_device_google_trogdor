@@ -188,6 +188,10 @@ PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/etc/sensors/sensor_hal_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/sensor_hal_configuration.xml
 
 # Media codecs & profiles
+# Allow dav1d to use all eight cores when CPU time is available.
+PRODUCT_SYSTEM_PROPERTIES += \
+    debug.dav1d.numthreads=8
+
 PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/etc/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml \
     $(DEVICE_PATH)/etc/media_codecs_performance.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_performance.xml \
