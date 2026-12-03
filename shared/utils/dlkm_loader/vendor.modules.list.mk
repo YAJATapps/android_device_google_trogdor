@@ -37,6 +37,7 @@ VENDOR_DLKM_KERNEL_MODULES_LIST := \
     cros_ec_chardev.ko \
     cros_ec_light_prox.ko \
     cros_ec_sensors.ko \
+    dw9768.ko \
     fastrpc.ko \
     gpio-wcd934x.ko \
     hci_uart.ko \
@@ -44,6 +45,8 @@ VENDOR_DLKM_KERNEL_MODULES_LIST := \
     icc-bwmon.ko \
     leds-cros_ec.ko \
     leds-qcom-lpg.ko \
+    ov5675.ko \
+    ov8856.ko \
     phy-qcom-edp.ko \
     pinctrl-lpass-lpi.ko \
     pwrseq-qcom-wcn.ko \

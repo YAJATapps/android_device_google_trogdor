@@ -13,6 +13,10 @@ subsystem usbmisc
 # usb webcam
 /dev/video* 0660 cameraserver camera
 
+# Internal camera media controller and V4L2 subdevices
+/dev/media* 0660 cameraserver camera
+/dev/v4l-subdev* 0660 cameraserver camera
+
 # Chrome EC motion sensors
 /dev/iio:device* 0660 system system
 /sys/bus/iio/devices/iio:device* buffer/enable 0660 system system

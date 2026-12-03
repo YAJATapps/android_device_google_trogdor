@@ -83,3 +83,8 @@
 /vendor/lib(64)?/libui\.so								u:object_r:same_process_hal_file:s0
 
 /vendor/firmware(/.*)?									u:object_r:vendor_firmware_file:s0
+
+# Internal camera media devices and provider
+/dev/media[0-9]+                              u:object_r:video_device:s0
+/dev/v4l-subdev[0-9]+                         u:object_r:video_device:s0
+/vendor/bin/hw/android\.hardware\.camera\.provider-service\.lineage u:object_r:hal_camera_default_exec:s0

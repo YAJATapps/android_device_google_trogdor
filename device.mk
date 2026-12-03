@@ -206,6 +206,22 @@ PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/etc/media_profiles.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles.xml \
     frameworks/native/data/etc/android.hardware.camera.external.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.camera.external.xml
 
+# Camera (Internal CAMSS)
+PRODUCT_PACKAGES += \
+    android.hardware.camera.provider-service.lineage \
+    camera.libcamera_trogdor \
+    libcamera_trogdor_soft_isp_tuning
+
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.hardware.camera=libcamera_trogdor
+
+PRODUCT_PACKAGES_DEBUG += \
+    media-ctl \
+    v4l2-ctl
+
+PRODUCT_COPY_FILES += \
+    $(DEVICE_PATH)/etc/camera_hal.yaml:$(TARGET_COPY_OUT_VENDOR)/etc/camera/libcamera/camera_hal.yaml
+
 # Seccomp policy
 PRODUCT_COPY_FILES += \
     $(DEVICE_PATH)/seccomp_policy/mediaswcodec.policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/mediacodec.policy \
