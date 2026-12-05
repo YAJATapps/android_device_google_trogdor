@@ -47,7 +47,7 @@ on boot
     exec - system audio -- /system/bin/tinymix -D 0 "Stereo1 ADC MIXL ADC2 Switch" 1
     exec - system audio -- /system/bin/tinymix -D 0 "Stereo1 ADC MIXR ADC2 Switch" 1
     exec - system audio -- /system/bin/tinymix -D 0 "STO1 ADC Capture Volume" 50 50
-    exec - system audio -- /system/bin/tinymix -D 0 "STO1 ADC Boost Gain Volume" 2 2
+    exec - system audio -- /system/bin/tinymix -D 0 "STO1 ADC Boost Gain Volume" 1 1
 
 on boot && property:service.adb.tcp.port=5555
     start adbd
