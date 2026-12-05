@@ -1,0 +1,725 @@
+Subject: [PATCH] Deliver software ISP frames to Android preview and JPEG streams
+
+Use a single native XRGB8888 stream for processed Android outputs. Use
+libyuv and the platform graphics mapper to crop, scale and fill each
+gralloc layout. Feed the existing JPEG and thumbnail encoders NV12, respect
+the logical BLOB capacity, and retain internal buffers until all outputs
+finish.
+
+diff --git a/src/android/camera3_hal.cpp b/src/android/camera3_hal.cpp
+index 4fe4cec78a125379be41e6b8568288d5bb9c1cc6..738f17e6c8c721488c44427a1db01664a4de75c9 100644
+--- a/src/android/camera3_hal.cpp
++++ b/src/android/camera3_hal.cpp
+@@ -8,6 +8,8 @@
+ #include <hardware/camera_common.h>
+ 
+ #include <libcamera/base/log.h>
++#include <libcamera/base/utils.h>
++#include <libcamera/logging.h>
+ 
+ #include "camera_device.h"
+ #include "camera_hal_manager.h"
+@@ -58,11 +60,12 @@ static int hal_set_torch_mode([[maybe_unused]] const char *camera_id,
+  */
+ static int hal_init()
+ {
++#ifdef __ANDROID__
++	if (!utils::secure_getenv("LIBCAMERA_LOG_FILE"))
++		logSetTarget(LoggingTargetSyslog);
++#endif
+ 	LOG(HAL, Info) << "Initialising Android camera HAL";
+-
+-	CameraHalManager::instance()->init();
+-
+-	return 0;
++	return CameraHalManager::instance()->init();
+ }
+ 
+ static int hal_get_physical_camera_info([[maybe_unused]] int physical_camera_id,
+diff --git a/src/android/camera_buffer.h b/src/android/camera_buffer.h
+index 88946bdee89031a6ebb036b57604203386b2590e..86eafa1b7fc37f986212588133049e34545cabe3 100644
+--- a/src/android/camera_buffer.h
++++ b/src/android/camera_buffer.h
+@@ -26,6 +26,7 @@ public:
+ 	~CameraBuffer();
+ 
+ 	bool isValid() const;
++	const android_ycbcr *ycbcr();
+ 
+ 	unsigned int numPlanes() const;
+ 
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+index e8eb896e585d417a5e3843169a429ad33806c674..f5e007a299afd314b3dcc87595dc46236c8e3d3d 100644
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -77,7 +77,12 @@ const std::map<int, const Camera3Format> camera3FormatsMap = {
+ 		}
+ 	}, {
+ 		HAL_PIXEL_FORMAT_YCbCr_420_888, {
+-			{ formats::NV12, formats::NV21 },
++			{
++				formats::NV12, formats::NV21,
++#ifdef HAVE_ANDROID_SOFTISP
++				formats::XRGB8888,
++#endif
++			},
+ 			true,
+ 			"YCbCr_420_888"
+ 		}
+@@ -87,7 +92,12 @@ const std::map<int, const Camera3Format> camera3FormatsMap = {
+ 		 * usage flag. For now, copy the YCbCr_420 configuration.
+ 		 */
+ 		HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, {
+-			{ formats::NV12, formats::NV21 },
++			{
++				formats::NV12, formats::NV21,
++#ifdef HAVE_ANDROID_SOFTISP
++				formats::XRGB8888,
++#endif
++			},
+ 			true,
+ 			"IMPLEMENTATION_DEFINED"
+ 		}
+@@ -1351,7 +1361,8 @@ int CameraCapabilities::initializeStaticMetadata()
+ 		unsigned int fps =
+ 			static_cast<unsigned int>(floor(1e9 / entry.minFrameDurationNsec));
+ 
+-		if (entry.androidFormat != HAL_PIXEL_FORMAT_BLOB && fps < 30)
++		if (toPixelFormat(HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED) != formats::XRGB8888 &&
++		    entry.androidFormat != HAL_PIXEL_FORMAT_BLOB && fps < 30)
+ 			continue;
+ 
+ 		/*
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index d7ec3ca0ed293d9144c9b9103f8746c6b95fa5c4..16e86ee44e1b20af45ff60dd97009133025d6e8a 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -426,6 +426,8 @@ void CameraDevice::flush()
+ 	}
+ 
+ 	camera_->stop();
++	for (CameraStream &stream : streams_)
++		stream.flush(true);
+ 
+ 	MutexLocker stateLock(stateMutex_);
+ 	state_ = State::Stopped;
+@@ -436,6 +438,8 @@ void CameraDevice::stop()
+ 	MutexLocker stateLock(stateMutex_);
+ 
+ 	camera_->stop();
++	for (CameraStream &stream : streams_)
++		stream.flush(false);
+ 
+ 	{
+ 		MutexLocker descriptorsLock(descriptorsMutex_);
+@@ -593,6 +597,27 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 		}
+ #endif
+ 
++		/* The CPU ISP supplies one RGB frame for all processed Android outputs. */
++		if (capabilities_.toPixelFormat(HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED) == formats::XRGB8888 &&
++		    (format == formats::XRGB8888 || format == formats::MJPEG)) {
++			if (stream->stream_type != CAMERA3_STREAM_OUTPUT)
++				return -EINVAL;
++			auto group = std::find_if(streamConfigs.begin(), streamConfigs.end(),
++				[](const Camera3StreamConfig &c) { return c.config.pixelFormat == formats::XRGB8888; });
++			if (group == streamConfigs.end()) {
++				streamConfigs.emplace_back();
++				group = std::prev(streamConfigs.end());
++				group->config.pixelFormat = formats::XRGB8888;
++			}
++			group->config.size.expandTo(size);
++			stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
++			if (format != formats::MJPEG)
++				stream->usage |= GRALLOC_USAGE_HW_CAMERA_WRITE;
++			group->streams.push_back({ stream, group->streams.empty()
++				? CameraStream::Type::Internal : CameraStream::Type::Mapped });
++			continue;
++		}
++
+ 		/* Defer handling of MJPEG streams until all others are known. */
+ 		if (stream->format == HAL_PIXEL_FORMAT_BLOB) {
+ 			if (jpegStream) {
+@@ -723,7 +748,7 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 			 * be used when constructing the subsequent mapped
+ 			 * streams.
+ 			 */
+-			if (stream.type == CameraStream::Type::Direct)
++			if (stream.type != CameraStream::Type::Mapped)
+ 				sourceStream = &streams_.back();
+ 		}
+ 	}
+@@ -777,7 +802,7 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
+ {
+ 	CameraBuffer buf(camera3buffer, pixelFormat, size, PROT_READ);
+ 	if (!buf.isValid()) {
+-		LOG(HAL, Fatal) << "Failed to create CameraBuffer";
++		LOG(HAL, Error) << "Failed to create CameraBuffer";
+ 		return nullptr;
+ 	}
+ 
+@@ -1083,7 +1108,9 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
+ 		 * If that's not the case, we need to add a buffer to the request
+ 		 * for this stream.
+ 		 */
+-		FrameBuffer *frameBuffer = cameraStream->getBuffer();
++		FrameBuffer *frameBuffer = sourceStream->getBuffer();
++		if (!frameBuffer)
++			return -ENOMEM;
+ 		buffer.internalBuffer = frameBuffer;
+ 
+ 		descriptor->request_->addBuffer(sourceStream->stream(),
+@@ -1251,13 +1278,6 @@ void CameraDevice::requestComplete(Request *request)
+ 		if (ret) {
+ 			setBufferStatus(*buffer, Camera3RequestDescriptor::Status::Error);
+ 			descriptor->pendingStreamsToProcess_.erase(stream);
+-
+-			/*
+-			 * If the framebuffer is internal to CameraStream return
+-			 * it back now that we're done processing it.
+-			 */
+-			if (buffer->internalBuffer)
+-				stream->putBuffer(buffer->internalBuffer);
+ 		}
+ 	}
+ 
+@@ -1346,6 +1366,7 @@ void CameraDevice::sendCaptureResults()
+ void CameraDevice::setBufferStatus(Camera3RequestDescriptor::StreamBuffer &streamBuffer,
+ 				   Camera3RequestDescriptor::Status status)
+ {
++	streamBuffer.dstBuffer.reset();
+ 	streamBuffer.status = status;
+ 	if (status != Camera3RequestDescriptor::Status::Success) {
+ 		notifyError(streamBuffer.request->frameNumber_,
+@@ -1376,13 +1397,6 @@ void CameraDevice::streamProcessingComplete(Camera3RequestDescriptor::StreamBuff
+ {
+ 	setBufferStatus(*streamBuffer, status);
+ 
+-	/*
+-	 * If the framebuffer is internal to CameraStream return it back now
+-	 * that we're done processing it.
+-	 */
+-	if (streamBuffer->internalBuffer)
+-		streamBuffer->stream->putBuffer(streamBuffer->internalBuffer);
+-
+ 	Camera3RequestDescriptor *request = streamBuffer->request;
+ 
+ 	{
+diff --git a/src/android/camera_request.cpp b/src/android/camera_request.cpp
+index 49059bff5ca0db55393f906478d290e24af4811e..9551b1439b48f5c38d6792ec70c2a03f72296edb 100644
+--- a/src/android/camera_request.cpp
++++ b/src/android/camera_request.cpp
+@@ -10,6 +10,7 @@
+ #include <span>
+ 
+ #include "camera_buffer.h"
++#include "camera_stream.h"
+ 
+ using namespace libcamera;
+ 
+@@ -138,7 +139,16 @@ Camera3RequestDescriptor::Camera3RequestDescriptor(
+ 	request_ = camera->createRequest(reinterpret_cast<uint64_t>(this));
+ }
+ 
+-Camera3RequestDescriptor::~Camera3RequestDescriptor() = default;
++Camera3RequestDescriptor::~Camera3RequestDescriptor()
++{
++	/* All Android outputs sharing a source must finish before it can be recycled. */
++	for (auto &buffer : buffers_) {
++		if (buffer.internalBuffer) {
++			CameraStream *owner = buffer.stream->sourceStream();
++			(owner ? owner : buffer.stream)->putBuffer(buffer.internalBuffer);
++		}
++	}
++}
+ 
+ /**
+  * \struct Camera3RequestDescriptor::StreamBuffer
+diff --git a/src/android/camera_stream.cpp b/src/android/camera_stream.cpp
+index 150163153eb6a750debfa18d44451c513d111518..4fd374ca584c332dfe206d5fabf9021d89d9b7c5 100644
+--- a/src/android/camera_stream.cpp
++++ b/src/android/camera_stream.cpp
+@@ -19,6 +19,8 @@
+ #include "jpeg/post_processor_jpeg.h"
+ #endif
+ #include "yuv/post_processor_yuv.h"
++#include "yuv/post_processor_softisp.h"
++#include "libcamera/internal/dma_buf_allocator.h"
+ 
+ #include "camera_buffer.h"
+ #include "camera_capabilities.h"
+@@ -94,20 +96,26 @@ int CameraStream::configure()
+ 		output.size.width = camera3Stream_->width;
+ 		output.size.height = camera3Stream_->height;
+ 
+-		switch (outFormat) {
+-		case formats::NV12:
+-			postProcessor_ = std::make_unique<PostProcessorYuv>();
+-			break;
++#ifdef HAVE_ANDROID_SOFTISP
++		if (configuration().pixelFormat == formats::XRGB8888)
++			postProcessor_ = std::make_unique<PostProcessorSoftIsp>(cameraDevice_);
++#endif
++		if (!postProcessor_) {
++			switch (outFormat) {
++			case formats::NV12:
++				postProcessor_ = std::make_unique<PostProcessorYuv>();
++				break;
+ 
+ #ifdef HAVE_LIBJPEG
+-		case formats::MJPEG:
+-			postProcessor_ = std::make_unique<PostProcessorJpeg>(cameraDevice_);
+-			break;
++			case formats::MJPEG:
++				postProcessor_ = std::make_unique<PostProcessorJpeg>(cameraDevice_);
++				break;
+ #endif
+ 
+-		default:
+-			LOG(HAL, Error) << "Unsupported format: " << outFormat;
+-			return -EINVAL;
++			default:
++				LOG(HAL, Error) << "Unsupported format: " << outFormat;
++				return -EINVAL;
++			}
+ 		}
+ 
+ 		int ret = postProcessor_->configure(configuration(), output);
+@@ -132,7 +140,12 @@ int CameraStream::configure()
+ 		worker_->start();
+ 	}
+ 
+-	allocator_ = std::make_unique<PlatformFrameBufferAllocator>(cameraDevice_);
++	if (configuration().pixelFormat == formats::XRGB8888) {
++		if (type_ == Type::Internal)
++			rgbAllocator_ = std::make_unique<DmaBufAllocator>(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap);
++	} else {
++		allocator_ = std::make_unique<PlatformFrameBufferAllocator>(cameraDevice_);
++	}
+ 	mutex_ = std::make_unique<Mutex>();
+ 
+ 	camera3Stream_->max_buffers = configuration().bufferCount;
+@@ -189,9 +202,9 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 		streamBuffer->fence.reset();
+ 	}
+ 
+-	const StreamConfiguration &output = configuration();
+ 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
+-		*streamBuffer->camera3Buffer, output.pixelFormat, output.size,
++		*streamBuffer->camera3Buffer, cameraDevice_->capabilities()->toPixelFormat(camera3Stream_->format),
++		Size{ camera3Stream_->width, camera3Stream_->height },
+ 		PROT_READ | PROT_WRITE);
+ 	if (!streamBuffer->dstBuffer->isValid()) {
+ 		LOG(HAL, Error) << "Failed to create destination buffer";
+@@ -203,21 +216,32 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
+ 	return 0;
+ }
+ 
+-void CameraStream::flush()
++void CameraStream::flush(bool restart)
+ {
+ 	if (!postProcessor_)
+ 		return;
+ 
+ 	worker_->flush();
++	worker_->wait();
++	if (restart)
++		worker_->start();
+ }
+ 
+ FrameBuffer *CameraStream::getBuffer()
+ {
+-	if (!allocator_)
++	if (!allocator_ && !rgbAllocator_)
+ 		return nullptr;
+ 
+ 	MutexLocker locker(*mutex_);
+ 
++	if (buffers_.empty() && rgbAllocator_) {
++		std::vector<std::unique_ptr<FrameBuffer>> fresh;
++		if (rgbAllocator_->exportBuffers(1, { configuration().frameSize }, &fresh) < 0)
++			return nullptr;
++		allocatedBuffers_.push_back(std::move(fresh.front()));
++		buffers_.push_back(allocatedBuffers_.back().get());
++	}
++
+ 	if (buffers_.empty()) {
+ 		/*
+ 		 * Use HAL_PIXEL_FORMAT_YCBCR_420_888 unconditionally.
+@@ -231,6 +255,8 @@ FrameBuffer *CameraStream::getBuffer()
+ 		auto frameBuffer = allocator_->allocate(HAL_PIXEL_FORMAT_YCBCR_420_888,
+ 							configuration().size,
+ 							camera3Stream_->usage);
++		if (!frameBuffer)
++			return nullptr;
+ 		allocatedBuffers_.push_back(std::move(frameBuffer));
+ 		buffers_.emplace_back(allocatedBuffers_.back().get());
+ 	}
+@@ -243,7 +269,7 @@ FrameBuffer *CameraStream::getBuffer()
+ 
+ void CameraStream::putBuffer(FrameBuffer *buffer)
+ {
+-	if (!allocator_)
++	if (!allocator_ && !rgbAllocator_)
+ 		return;
+ 
+ 	MutexLocker locker(*mutex_);
+diff --git a/src/android/camera_stream.h b/src/android/camera_stream.h
+index 395552dac8768e28a00645cecf562a8af515c832..ab5ece69e053a77d7bc83458e1390b6e5675a76d 100644
+--- a/src/android/camera_stream.h
++++ b/src/android/camera_stream.h
+@@ -24,6 +24,8 @@
+ #include "camera_request.h"
+ #include "post_processor.h"
+ 
++namespace libcamera { class DmaBufAllocator; }
++
+ class CameraDevice;
+ class PlatformFrameBufferAllocator;
+ 
+@@ -130,7 +132,7 @@ public:
+ 	int process(Camera3RequestDescriptor::StreamBuffer *streamBuffer);
+ 	libcamera::FrameBuffer *getBuffer();
+ 	void putBuffer(libcamera::FrameBuffer *buffer);
+-	void flush();
++	void flush(bool restart);
+ 
+ private:
+ 	class PostProcessorWorker : public libcamera::Thread
+@@ -174,6 +176,7 @@ private:
+ 	const unsigned int index_;
+ 
+ 	std::unique_ptr<PlatformFrameBufferAllocator> allocator_;
++	std::unique_ptr<libcamera::DmaBufAllocator> rgbAllocator_;
+ 	std::vector<std::unique_ptr<libcamera::FrameBuffer>> allocatedBuffers_;
+ 	std::vector<libcamera::FrameBuffer *> buffers_ LIBCAMERA_TSA_GUARDED_BY(mutex_);
+ 	/*
+diff --git a/src/android/jpeg/encoder_libjpeg.cpp b/src/android/jpeg/encoder_libjpeg.cpp
+index e988bcd615a5289f04d6f1d2994a1942a90f760f..a28a64de4f548c17985d01ef14d62a59012f3f25 100644
+--- a/src/android/jpeg/encoder_libjpeg.cpp
++++ b/src/android/jpeg/encoder_libjpeg.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "encoder_libjpeg.h"
+ 
++#include <algorithm>
++#include <cstdlib>
+ #include <fcntl.h>
+ #include <iomanip>
+ #include <iostream>
+@@ -192,7 +194,11 @@ int EncoderLibJpeg::encode(Camera3RequestDescriptor::StreamBuffer *buffer,
+ 		return frame.error();
+ 	}
+ 
+-	return encode(frame.planes(), buffer->dstBuffer->plane(0),
++	auto destination = buffer->dstBuffer->plane(0);
++	const size_t capacity = buffer->dstBuffer->jpegBufferSize(destination.size());
++	if (capacity <= sizeof(camera3_jpeg_blob) || capacity > destination.size())
++		return -ENOSPC;
++	return encode(frame.planes(), destination.first(capacity - sizeof(camera3_jpeg_blob)),
+ 		      exifData, quality);
+ }
+ 
+@@ -200,19 +206,10 @@ int EncoderLibJpeg::encode(const std::vector<std::span<uint8_t>> &src,
+ 			   std::span<uint8_t> dest, std::span<const uint8_t> exifData,
+ 			   unsigned int quality)
+ {
+-	unsigned char *destination = dest.data();
+-	unsigned long size = dest.size();
+-
++	unsigned char *destination = nullptr;
++	unsigned long size = 0;
+ 	jpeg_set_quality(&compress_, quality, TRUE);
+ 
+-	/*
+-	 * The jpeg_mem_dest will reallocate if the required size is not
+-	 * sufficient. That means the output won't be written to the correct
+-	 * buffers.
+-	 *
+-	 * \todo Implement our own custom memory destination to prevent
+-	 * reallocation and prefer failure with correct reporting.
+-	 */
+ 	jpeg_mem_dest(&compress_, &destination, &size);
+ 
+ 	jpeg_start_compress(&compress_, TRUE);
+@@ -234,6 +231,9 @@ int EncoderLibJpeg::encode(const std::vector<std::span<uint8_t>> &src,
+ 		compressRGB(src);
+ 
+ 	jpeg_finish_compress(&compress_);
+-
++	std::unique_ptr<unsigned char, decltype(&std::free)> encoded(destination, std::free);
++	if (size > dest.size())
++		return -ENOSPC;
++	std::copy_n(encoded.get(), size, dest.data());
+ 	return size;
+ }
+diff --git a/src/android/jpeg/post_processor_jpeg.cpp b/src/android/jpeg/post_processor_jpeg.cpp
+index 222fcdb00a423e8f209050021a77243e17187180..523a57bd719a4c2601efad6e95e7461c645d7c01 100644
+--- a/src/android/jpeg/post_processor_jpeg.cpp
++++ b/src/android/jpeg/post_processor_jpeg.cpp
+@@ -98,7 +98,7 @@ void PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
+ 
+ 		int jpeg_size = thumbnailEncoder_.encode(thumbnailPlanes,
+ 							 *thumbnail, {}, quality);
+-		thumbnail->resize(jpeg_size);
++		thumbnail->resize(jpeg_size > 0 ? jpeg_size : 0);
+ 
+ 		LOG(JPEG, Debug)
+ 			<< "Thumbnail compress returned "
+@@ -213,9 +213,10 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
+ 	uint8_t *resultPtr = destination->plane(0).data()
+ 			   + destination->jpegBufferSize(cameraDevice_->maxJpegBufferSize())
+ 			   - sizeof(struct camera3_jpeg_blob);
+-	auto *blob = reinterpret_cast<struct camera3_jpeg_blob *>(resultPtr);
+-	blob->jpeg_blob_id = CAMERA3_JPEG_BLOB_ID;
+-	blob->jpeg_size = jpeg_size;
++	camera3_jpeg_blob blob{};
++	blob.jpeg_blob_id = CAMERA3_JPEG_BLOB_ID;
++	blob.jpeg_size = jpeg_size;
++	memcpy(resultPtr, &blob, sizeof(blob));
+ 
+ 	/* Update the JPEG result Metadata. */
+ 	resultMetadata->addEntry(ANDROID_JPEG_SIZE, jpeg_size);
+diff --git a/src/android/mm/android_camera_buffer.cpp b/src/android/mm/android_camera_buffer.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f898160364869dcb92ad4bb8c96db6819d4fd8ba
+--- /dev/null
++++ b/src/android/mm/android_camera_buffer.cpp
+@@ -0,0 +1,86 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++
++#include "../camera_buffer.h"
++
++#include <algorithm>
++#include <sys/mman.h>
++
++#include <ui/GraphicBufferMapper.h>
++
++using namespace libcamera;
++
++class CameraBuffer::Private : public Extensible::Private
++{
++public:
++	Private(CameraBuffer *, buffer_handle_t raw, PixelFormat, const Size &, int flags)
++		: usage_(flags & PROT_WRITE ? GRALLOC_USAGE_SW_WRITE_OFTEN : GRALLOC_USAGE_SW_READ_OFTEN)
++	{
++		if (mapper_.importBufferNoValidate(raw, &handle_) != 0)
++			return;
++
++		valid_ = mapper_.getWidth(handle_, &width_) == 0 &&
++			 mapper_.getHeight(handle_, &height_) == 0 &&
++			 mapper_.getPlaneLayouts(handle_, &layouts_) == 0 && !layouts_.empty();
++	}
++
++	~Private()
++	{
++		if (locked_)
++			mapper_.unlock(handle_);
++		if (handle_)
++			mapper_.freeBuffer(handle_);
++	}
++
++	bool isValid() const { return valid_; }
++	unsigned int numPlanes() const { return layouts_.size(); }
++	unsigned int stride(unsigned int i) const { return layouts_.at(i).strideInBytes; }
++	unsigned int offset(unsigned int i) const { return layouts_.at(i).offsetInBytes; }
++	unsigned int size(unsigned int i) const { return layouts_.at(i).totalSizeInBytes; }
++
++	size_t jpegBufferSize(size_t) const
++	{
++		/* Android BLOB width is the payload capacity including its footer. */
++		return height_ == 1 ? std::min<uint64_t>(width_, size(0)) : 0;
++	}
++
++	std::span<uint8_t> plane(unsigned int i)
++	{
++		if (!valid_ || i >= layouts_.size())
++			return {};
++		if (!locked_) {
++			void *base;
++			if (mapper_.lock(handle_, usage_, android::Rect(width_, height_), &base) != 0)
++				return {};
++			base_ = static_cast<uint8_t *>(base);
++			locked_ = true;
++		}
++		return base_ ? std::span<uint8_t>(base_ + offset(i), size(i)) : std::span<uint8_t>{};
++	}
++
++	const android_ycbcr *ycbcr()
++	{
++		if (!valid_ || locked_ ||
++		    mapper_.lockYCbCr(handle_, usage_, android::Rect(width_, height_), &ycbcr_) != 0)
++			return nullptr;
++		locked_ = true;
++		return &ycbcr_;
++	}
++
++private:
++	android::GraphicBufferMapper &mapper_ = android::GraphicBufferMapper::get();
++	buffer_handle_t handle_ = nullptr;
++	std::vector<android::ui::PlaneLayout> layouts_;
++	uint64_t width_ = 0, height_ = 0;
++	uint32_t usage_;
++	bool valid_ = false;
++	bool locked_ = false;
++	uint8_t *base_ = nullptr;
++	android_ycbcr ycbcr_{};
++};
++
++const android_ycbcr *CameraBuffer::ycbcr()
++{
++	return _d()->ycbcr();
++}
++
++PUBLIC_CAMERA_BUFFER_IMPLEMENTATION
+diff --git a/src/android/yuv/post_processor_softisp.cpp b/src/android/yuv/post_processor_softisp.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5be77deac9071f788fdd5053ac3442cd5bdb1105
+--- /dev/null
++++ b/src/android/yuv/post_processor_softisp.cpp
+@@ -0,0 +1,114 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++
++#include "post_processor_softisp.h"
++
++#include <libyuv.h>
++
++#include <libcamera/formats.h>
++#include "libcamera/internal/dma_buf_allocator.h"
++#include "libcamera/internal/mapped_framebuffer.h"
++
++#include "../jpeg/post_processor_jpeg.h"
++
++using namespace libcamera;
++using StreamBuffer = Camera3RequestDescriptor::StreamBuffer;
++
++PostProcessorSoftIsp::PostProcessorSoftIsp(CameraDevice *device)
++	: device_(device)
++{
++}
++
++int PostProcessorSoftIsp::configure(const StreamConfiguration &input,
++				    const StreamConfiguration &output)
++{
++	input_ = input;
++	size_ = output.size;
++	if (input.pixelFormat != formats::XRGB8888 || size_.isNull() ||
++	    (size_.width | size_.height) & 1)
++		return -EINVAL;
++
++	Size crop = input.size.boundedToAspectRatio(size_);
++	crop_ = crop.centeredTo(Rectangle(input.size).center());
++	if (crop != size_)
++		scaled_.resize(static_cast<size_t>(size_.width) * size_.height * 4);
++
++	if (output.pixelFormat != formats::MJPEG)
++		return 0;
++
++	/* The existing JPEG encoder and EXIF thumbnailer consume tightly packed NV12. */
++	StreamConfiguration nv12;
++	nv12.size = size_;
++	nv12.pixelFormat = formats::NV12;
++	nv12.stride = size_.width;
++	unsigned int luma = size_.width * size_.height;
++	DmaBufAllocator allocator(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap);
++	int ret = allocator.exportBuffers(1, { luma, luma / 2 }, &jpegBuffers_);
++	if (ret < 0)
++		return ret;
++
++	jpeg_ = std::make_unique<PostProcessorJpeg>(device_);
++	jpeg_->processComplete.connect(this, [this](StreamBuffer *buffer, Status status) {
++		processComplete.emit(buffer, status);
++	});
++	return jpeg_->configure(nv12, output);
++}
++
++void PostProcessorSoftIsp::process(StreamBuffer *buffer)
++{
++	const FrameBuffer *source = buffer->srcBuffer;
++	DmaSyncer sync(source->planes()[0].fd, DmaSyncer::SyncType::Read);
++	MappedFrameBuffer mapped(source, MappedFrameBuffer::MapFlag::Read);
++	if (!mapped.isValid() || mapped.planes()[0].size() < input_.stride * input_.size.height) {
++		processComplete.emit(buffer, Status::Error);
++		return;
++	}
++
++	/* DRM XRGB8888 has libyuv's ARGB byte order on little-endian ARM. */
++	const uint8_t *argb = mapped.planes()[0].data() + crop_.y * input_.stride + crop_.x * 4;
++	int stride = input_.stride;
++	if (!scaled_.empty()) {
++		if (libyuv::ARGBScale(argb, stride, crop_.width, crop_.height, scaled_.data(),
++				      size_.width * 4, size_.width, size_.height, libyuv::kFilterBilinear)) {
++			processComplete.emit(buffer, Status::Error);
++			return;
++		}
++		argb = scaled_.data();
++		stride = size_.width * 4;
++	}
++
++	if (jpeg_) {
++		FrameBuffer *nv12 = jpegBuffers_[0].get();
++		{
++			DmaSyncer write(nv12->planes()[0].fd, DmaSyncer::SyncType::Write);
++			MappedFrameBuffer dst(nv12, MappedFrameBuffer::MapFlag::Write);
++			if (!dst.isValid() ||
++			    libyuv::ARGBToNV12(argb, stride, dst.planes()[0].data(), size_.width,
++					       dst.planes()[1].data(), size_.width, size_.width, size_.height)) {
++				processComplete.emit(buffer, Status::Error);
++				return;
++			}
++		}
++		DmaSyncer read(nv12->planes()[0].fd, DmaSyncer::SyncType::Read);
++		buffer->srcBuffer = nv12;
++		jpeg_->process(buffer);
++		return;
++	}
++
++	const android_ycbcr *layout = buffer->dstBuffer->ycbcr();
++	int ret = -EINVAL;
++	if (layout) {
++		auto *y = static_cast<uint8_t *>(layout->y);
++		auto *u = static_cast<uint8_t *>(layout->cb);
++		auto *v = static_cast<uint8_t *>(layout->cr);
++		if (layout->chroma_step == 1)
++			ret = libyuv::ARGBToI420(argb, stride, y, layout->ystride, u, layout->cstride,
++						 v, layout->cstride, size_.width, size_.height);
++		else if (layout->chroma_step == 2 && u + 1 == v)
++			ret = libyuv::ARGBToNV12(argb, stride, y, layout->ystride, u, layout->cstride,
++						 size_.width, size_.height);
++		else if (layout->chroma_step == 2 && v + 1 == u)
++			ret = libyuv::ARGBToNV21(argb, stride, y, layout->ystride, v, layout->cstride,
++						 size_.width, size_.height);
++	}
++	processComplete.emit(buffer, ret ? Status::Error : Status::Success);
++}
+diff --git a/src/android/yuv/post_processor_softisp.h b/src/android/yuv/post_processor_softisp.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e318a74b9821dc18c734c0dfcbdc2157ca64eb4a
+--- /dev/null
++++ b/src/android/yuv/post_processor_softisp.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++
++#pragma once
++
++#include "../post_processor.h"
++
++class CameraDevice;
++
++class PostProcessorSoftIsp : public PostProcessor
++{
++public:
++	explicit PostProcessorSoftIsp(CameraDevice *device);
++	int configure(const libcamera::StreamConfiguration &input,
++		      const libcamera::StreamConfiguration &output) override;
++	void process(Camera3RequestDescriptor::StreamBuffer *buffer) override;
++
++private:
++	CameraDevice *device_;
++	libcamera::StreamConfiguration input_;
++	libcamera::Size size_;
++	libcamera::Rectangle crop_;
++	std::vector<uint8_t> scaled_;
++	std::unique_ptr<PostProcessor> jpeg_;
++	std::vector<std::unique_ptr<libcamera::FrameBuffer>> jpegBuffers_;
++};

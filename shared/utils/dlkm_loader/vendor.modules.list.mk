@@ -37,6 +37,7 @@ VENDOR_DLKM_KERNEL_MODULES_LIST := \
     cros_ec_chardev.ko \
     cros_ec_light_prox.ko \
     cros_ec_sensors.ko \
+    dw9714.ko \
     dw9768.ko \
     fastrpc.ko \
     gpio-wcd934x.ko \

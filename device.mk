@@ -209,18 +209,19 @@ PRODUCT_COPY_FILES += \
 # Camera (Internal CAMSS)
 PRODUCT_PACKAGES += \
     android.hardware.camera.provider-service.lineage \
-    camera.libcamera_trogdor \
-    libcamera_trogdor_soft_isp_tuning
+    camera.libcamera \
+    ipa_softisp \
+    libcamera_softisp_tuning
 
 PRODUCT_VENDOR_PROPERTIES += \
-    ro.hardware.camera=libcamera_trogdor
+    ro.hardware.camera=libcamera
 
 PRODUCT_PACKAGES_DEBUG += \
     media-ctl \
     v4l2-ctl
 
 PRODUCT_COPY_FILES += \
-    $(DEVICE_PATH)/etc/camera_hal.yaml:$(TARGET_COPY_OUT_VENDOR)/etc/camera/libcamera/camera_hal.yaml
+    $(DEVICE_PATH)/etc/camera_hal.yaml:$(TARGET_COPY_OUT_VENDOR)/etc/libcamera/camera_hal.yaml
 
 # Seccomp policy
 PRODUCT_COPY_FILES += \

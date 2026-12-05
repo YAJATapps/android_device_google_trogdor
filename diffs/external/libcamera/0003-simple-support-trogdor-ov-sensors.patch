@@ -1,0 +1,110 @@
+Subject: [PATCH] Use native OV8856 Bayer order and Trogdor sensor defaults
+
+Probe the native Bayer order of each OV8856 sensor mode. Describe its
+analogue gain and 10-bit black level in a sensor helper. Start OV5675 and
+OV8856 at 16 ms and minimum gain and give the upstream auto-exposure
+algorithm the same starting point.
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 359040ec741830e8765890c5706f7253c2360620..e72b801699d5b4fa6b5335dd44ed0c0387ce0ec2 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -851,6 +851,18 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov64a40", CameraSensorHelperOv64a40)
+ 
++class CameraSensorHelperOv8856 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperOv8856()
++	{
++		/* The sensor driver sets the 10-bit black target to 0x40. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 128 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("ov8856", CameraSensorHelperOv8856)
++
+ class CameraSensorHelperOv8858 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 35e0664998d79e6096445f552b2e8dc01e7574e5..b39ada764769ea0bc6ee663ca9d667f053cc661a 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -349,6 +349,7 @@ public:
+ 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
+ 
+ 	std::unique_ptr<DelayedControls> delayedCtrls_;
++	ControlList startupControls_;
+ 
+ 	std::vector<std::unique_ptr<FrameBuffer>> conversionBuffers_;
+ 	struct RequestOutputs {
+@@ -647,9 +648,20 @@ int SimpleCameraData::init()
+ 	 * Generate the list of possible pipeline configurations by trying each
+ 	 * media bus format and size supported by the sensor.
+ 	 */
+-	for (unsigned int code : sensor_->mbusCodes()) {
+-		for (const Size &size : sensor_->sizes(code))
+-			tryPipeline(code, size);
++	if (sensor_->model() == "ov8856") {
++		/* OV8856's native Bayer order depends on the selected mode. */
++		std::set<Size> sizes;
++		for (unsigned int code : sensor_->mbusCodes()) {
++			const auto modeSizes = sensor_->sizes(code);
++			sizes.insert(modeSizes.begin(), modeSizes.end());
++		}
++		for (const Size &size : sizes)
++			tryPipeline(0, size);
++	} else {
++		for (unsigned int code : sensor_->mbusCodes()) {
++			for (const Size &size : sensor_->sizes(code))
++				tryPipeline(code, size);
++		}
+ 	}
+ 
+ 	if (configs_.empty()) {
+@@ -736,7 +748,7 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
+ 		}
+ 
+ 		Configuration config;
+-		config.code = code;
++		config.code = code ? code : format.code;
+ 		config.sensorSize = size;
+ 		config.captureFormat = pixelFormat;
+ 		config.captureSize = format.size;
+@@ -1652,6 +1664,24 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
+ 	} else {
+ 		ipa::softisp::IPAConfigInfo configInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
++		if (data->sensor_->model() == "ov5675" || data->sensor_->model() == "ov8856") {
++			const ControlInfoMap &sensor = data->sensor_->controls();
++			const ControlInfo &exposure = sensor.at(V4L2_CID_EXPOSURE);
++			const uint64_t clocksPerLine = 1'000'000ULL * sensorInfo.minLineLength;
++			if (!clocksPerLine || !sensorInfo.pixelRate)
++				return -EINVAL;
++			const int32_t lines = std::clamp<int32_t>(
++				(16'000 * sensorInfo.pixelRate + clocksPerLine / 2) / clocksPerLine,
++				exposure.min().get<int32_t>(), exposure.max().get<int32_t>());
++			data->startupControls_ = ControlList(sensor);
++			data->startupControls_.set(V4L2_CID_EXPOSURE, lines);
++			data->startupControls_.set(V4L2_CID_ANALOGUE_GAIN,
++						   sensor.at(V4L2_CID_ANALOGUE_GAIN).min());
++			ControlInfoMap::Map controls(sensor.begin(), sensor.end());
++			controls.at(sensor.idmap().at(V4L2_CID_EXPOSURE)) =
++				ControlInfo(exposure.min(), exposure.max(), lines);
++			configInfo.sensorControls = ControlInfoMap(std::move(controls), sensor.idmap());
++		}
+ 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+ 	}
+ }
+@@ -1711,6 +1741,9 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
+ 
+ 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
+ 
++	if (data->useConversion_ && !data->startupControls_.empty() &&
++	    data->sensor_->setControls(&data->startupControls_))
++		LOG(SimplePipeline, Warning) << "Could not set starting exposure";
+ 	data->delayedCtrls_->reset();
+ 	if (frameStartEmitter) {
+ 		ret = frameStartEmitter->setFrameStartEnabled(true);

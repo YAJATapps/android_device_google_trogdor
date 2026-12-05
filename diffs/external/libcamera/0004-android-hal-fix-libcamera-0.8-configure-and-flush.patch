@@ -1,0 +1,60 @@
+diff --git a/src/android/camera_device.cpp b/src/android/camera_device.cpp
+index 16e86ee..977c8d7 100644
+--- a/src/android/camera_device.cpp
++++ b/src/android/camera_device.cpp
+@@ -756,13 +756,30 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
+ 	switch (config->validate()) {
+ 	case CameraConfiguration::Valid:
+ 		break;
+-	case CameraConfiguration::Adjusted:
++	case CameraConfiguration::Adjusted: {
++		/*
++		 * Pipelines fill in fields the HAL leaves unset (bufferCount,
++		 * colour space) and report that as an adjustment. Only reject
++		 * the configuration if the size or pixel format changed.
++		 */
++		bool changed = false;
++		for (size_t i = 0; i < streamConfigs.size(); ++i) {
++			const StreamConfiguration &cfg = config->at(i);
++			if (cfg.size != streamConfigs[i].config.size ||
++			    cfg.pixelFormat != streamConfigs[i].config.pixelFormat)
++				changed = true;
++		}
++
++		if (!changed)
++			break;
++
+ 		LOG(HAL, Info) << "Camera configuration adjusted";
+ 
+ 		for (const StreamConfiguration &cfg : *config)
+ 			LOG(HAL, Info) << " - " << cfg.toString();
+ 
+ 		return -EINVAL;
++	}
+ 	case CameraConfiguration::Invalid:
+ 		LOG(HAL, Info) << "Camera configuration invalid";
+ 		return -EINVAL;
+@@ -1225,6 +1242,23 @@ void CameraDevice::requestComplete(Request *request)
+ 	uint64_t sensorTimestamp = static_cast<uint64_t>(request->metadata()
+ 								 .get(controls::SensorTimestamp)
+ 								 .value_or(0));
++
++	/*
++	 * The framework never retires a request whose shutter timestamp is
++	 * zero, which stalls flush and close. A request completed without a
++	 * sensor timestamp carries no captured frame (the pipeline completes
++	 * it when the raw capture failed), so report it as a failed request.
++	 */
++	if (!sensorTimestamp) {
++		LOG(HAL, Warning) << "Request " << request->cookie()
++				  << " completed without a sensor timestamp";
++
++		abortRequest(descriptor);
++		completeDescriptor(descriptor);
++
++		return;
++	}
++
+ 	notifyShutter(descriptor->frameNumber_, sensorTimestamp);
+ 
+ 	LOG(HAL, Debug) << "Request " << request->cookie() << " completed with "

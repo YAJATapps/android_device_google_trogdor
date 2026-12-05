@@ -1,0 +1,1416 @@
+Subject: [PATCH] Build the simple pipeline and SoftISP for Trogdor
+
+Adapt the Raspberry Vanilla Android 17 build at 793e81e7 (libcamera v0.8.0)
+to SC7180. Build the upstream CPU ISP and its algorithms, install the IPA
+and its tuning in vendor, and load camera.libcamera from the Lineage
+provider. The four softisp IPC files are generated from this revision's
+core.mojom and softisp.mojom with libcamera's Meson IPC generators,
+matching the fork's existing checked-in generated headers and proxies.
+
+diff --git a/Android.bp b/Android.bp
+index 4bf7e3b2a1fd5ed2d49cba8f825df8fe2bdd2f46..71278e13d67c1c7b9f904b818cbbd1ab83ad8197 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -23,7 +23,7 @@ cc_library_shared {
+     name: "libcamera",
+     srcs: [
+         "meson_generated/src/libcamera/*.cpp",
+-        "meson_generated/src/libcamera/proxy/raspberrypi_ipa_proxy.cpp",
++        "meson_generated/src/libcamera/proxy/softisp_ipa_proxy.cpp",
+         "src/libcamera/bayer_format.cpp",
+         "src/libcamera/byte_stream_buffer.cpp",
+         "src/libcamera/camera.cpp",
+@@ -63,9 +63,12 @@ cc_library_shared {
+         "src/libcamera/media_object.cpp",
+         "src/libcamera/media_pipeline.cpp",
+         "src/libcamera/orientation.cpp",
+-        "src/libcamera/pipeline/rpi/common/*.cpp",
+-        "src/libcamera/pipeline/rpi/pisp/pisp.cpp",
+-        "src/libcamera/pipeline/rpi/vc4/vc4.cpp",
++        "src/libcamera/pipeline/simple/simple.cpp",
++        "src/libcamera/software_isp/benchmark.cpp",
++        "src/libcamera/software_isp/debayer.cpp",
++        "src/libcamera/software_isp/debayer_cpu.cpp",
++        "src/libcamera/software_isp/software_isp.cpp",
++        "src/libcamera/software_isp/swstats_cpu.cpp",
+         "src/libcamera/pipeline_handler.cpp",
+         "src/libcamera/pixel_format.cpp",
+         "src/libcamera/process.cpp",
+@@ -94,10 +97,7 @@ cc_library_shared {
+         "-Wthread-safety",
+         "-std=c++20",
+     ],
+-    shared_libs: [
+-        "libcamera-base",
+-        "libpisp",
+-    ],
++    shared_libs: ["libcamera-base"],
+     static_libs: ["libyaml"],
+     local_include_dirs: [
+         "include",
+@@ -111,7 +111,6 @@ cc_library_shared {
+         "src/libcamera",
+     ],
+     soc_specific: true,
+-    header_libs: ["libpisp_headers"],
+     defaults: ["libcamera-rpi-defaults"],
+ }
+ 
+@@ -136,67 +135,9 @@ cc_library_shared {
+     defaults: ["libcamera-rpi-defaults"],
+ }
+ 
+-cc_library_shared {
+-    name: "ipa_rpi_vc4",
+-    srcs: ["src/ipa/rpi/vc4/vc4.cpp"],
+-    cflags: [
+-        "-DLIBCAMERA_BASE_PRIVATE",
+-        "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+-        "-Wextra-semi",
+-        "-Wnon-virtual-dtor",
+-        "-Wthread-safety",
+-        "-std=c++20",
+-    ],
+-    shared_libs: [
+-        "libcamera",
+-        "libcamera-base",
+-    ],
+-    static_libs: ["libcamera-rpi_src_ipa_libipa_libipa_a"],
+-    whole_static_libs: [
+-        "libcamera-rpi_src_ipa_rpi_cam_helper_librpi_ipa_cam_helper_a",
+-        "libcamera-rpi_src_ipa_rpi_common_librpi_ipa_common_a",
+-        "libcamera-rpi_src_ipa_rpi_controller_librpi_ipa_controller_a",
+-    ],
+-    local_include_dirs: [
+-        "include",
+-        "meson_generated/include",
+-        "meson_generated/include/libcamera",
+-        "meson_generated/include/libcamera/ipa",
+-        "src/ipa",
+-        "src/ipa/rpi",
+-        "src/ipa/rpi/vc4",
+-    ],
+-    soc_specific: true,
+-    relative_install_path: "libcamera/ipa",
+-    defaults: ["libcamera-rpi-defaults"],
+-}
+-
+ cc_library_static {
+-    name: "libcamera-rpi_src_ipa_rpi_controller_librpi_ipa_controller_a",
+-    srcs: [
+-        "src/ipa/rpi/controller/*.cpp",
+-        "src/ipa/rpi/controller/rpi/af.cpp",
+-        "src/ipa/rpi/controller/rpi/agc.cpp",
+-        "src/ipa/rpi/controller/rpi/agc_channel.cpp",
+-        "src/ipa/rpi/controller/rpi/alsc.cpp",
+-        "src/ipa/rpi/controller/rpi/awb.cpp",
+-        "src/ipa/rpi/controller/rpi/awb_bayes.cpp",
+-        "src/ipa/rpi/controller/rpi/black_level.cpp",
+-        "src/ipa/rpi/controller/rpi/cac.cpp",
+-        "src/ipa/rpi/controller/rpi/ccm.cpp",
+-        "src/ipa/rpi/controller/rpi/contrast.cpp",
+-        "src/ipa/rpi/controller/rpi/decompand.cpp",
+-        "src/ipa/rpi/controller/rpi/denoise.cpp",
+-        "src/ipa/rpi/controller/rpi/dpc.cpp",
+-        "src/ipa/rpi/controller/rpi/geq.cpp",
+-        "src/ipa/rpi/controller/rpi/hdr.cpp",
+-        "src/ipa/rpi/controller/rpi/lux.cpp",
+-        "src/ipa/rpi/controller/rpi/noise.cpp",
+-        "src/ipa/rpi/controller/rpi/saturation.cpp",
+-        "src/ipa/rpi/controller/rpi/sdn.cpp",
+-        "src/ipa/rpi/controller/rpi/sharpen.cpp",
+-        "src/ipa/rpi/controller/rpi/tonemap.cpp",
+-    ],
++    name: "libcamera-rpi_src_ipa_libipa_libipa_a",
++    srcs: ["src/ipa/libipa/*.cpp"],
+     cflags: [
+         "-DLIBCAMERA_BASE_PRIVATE",
+         "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+@@ -210,116 +151,43 @@ cc_library_static {
+         "meson_generated/include",
+         "meson_generated/include/libcamera",
+         "meson_generated/include/libcamera/ipa",
+-        "src/ipa",
+-        "src/ipa/rpi/controller",
++        "src/ipa/libipa",
+     ],
+     defaults: ["libcamera-rpi-defaults"],
+ }
+ 
+-cc_library_static {
+-    name: "libcamera-rpi_src_ipa_rpi_common_librpi_ipa_common_a",
+-    srcs: ["src/ipa/rpi/common/ipa_base.cpp"],
+-    cflags: [
+-        "-DLIBCAMERA_BASE_PRIVATE",
+-        "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+-        "-Wextra-semi",
+-        "-Wnon-virtual-dtor",
+-        "-Wthread-safety",
+-        "-std=c++20",
+-    ],
+-    local_include_dirs: [
+-        "include",
+-        "meson_generated/include",
+-        "meson_generated/include/libcamera",
+-        "meson_generated/include/libcamera/ipa",
+-        "src/ipa/rpi",
+-        "src/ipa/rpi/common",
+-    ],
++cc_library_shared {
++    name: "ipa_softisp",
++    soc_specific: true,
++    relative_install_path: "libcamera/ipa",
+     defaults: ["libcamera-rpi-defaults"],
+-}
+-
+-cc_library_static {
+-    name: "libcamera-rpi_src_ipa_rpi_cam_helper_librpi_ipa_cam_helper_a",
++    cpp_std: "c++20",
++    cflags: ["-DLIBCAMERA_BASE_PRIVATE"],
+     srcs: [
+-        "src/ipa/rpi/cam_helper/*.cpp",
+-        "src/ipa/rpi/cam_helper/imx500_tensor_parser/imx500_tensor_parser.cpp",
+-    ],
+-    cflags: [
+-        "-DLIBCAMERA_BASE_PRIVATE",
+-        "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+-        "-Wextra-semi",
+-        "-Wnon-virtual-dtor",
+-        "-Wthread-safety",
+-        "-std=c++20",
++        "src/ipa/softisp/*.cpp",
++        "src/ipa/softisp/algorithms/*.cpp",
+     ],
+     local_include_dirs: [
+         "include",
+         "meson_generated/include",
+         "meson_generated/include/libcamera",
+         "meson_generated/include/libcamera/ipa",
+-        "src/ipa/rpi",
+-        "src/ipa/rpi/cam_helper",
+-    ],
+-    defaults: ["libcamera-rpi-defaults"],
+-}
+-
+-cc_library_static {
+-    name: "libcamera-rpi_src_ipa_libipa_libipa_a",
+-    srcs: ["src/ipa/libipa/*.cpp"],
+-    cflags: [
+-        "-DLIBCAMERA_BASE_PRIVATE",
+-        "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+-        "-Wextra-semi",
+-        "-Wnon-virtual-dtor",
+-        "-Wthread-safety",
+-        "-std=c++20",
+-    ],
+-    local_include_dirs: [
+-        "include",
+-        "meson_generated/include",
+-        "meson_generated/include/libcamera",
+-        "meson_generated/include/libcamera/ipa",
+-        "src/ipa/libipa",
+-    ],
+-    defaults: ["libcamera-rpi-defaults"],
+-}
+-
+-cc_library_shared {
+-    name: "ipa_rpi_pisp",
+-    srcs: ["src/ipa/rpi/pisp/pisp.cpp"],
+-    cflags: [
+-        "-DLIBCAMERA_BASE_PRIVATE",
+-        "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+-        "-Wextra-semi",
+-        "-Wno-address-of-packed-member",
+-        "-Wnon-virtual-dtor",
+-        "-Wthread-safety",
+-        "-std=c++20",
++        "src/ipa",
++        "src/ipa/softisp",
+     ],
+     shared_libs: [
+         "libcamera",
+         "libcamera-base",
+-        "libpisp",
+     ],
+     static_libs: ["libcamera-rpi_src_ipa_libipa_libipa_a"],
+-    whole_static_libs: [
+-        "libcamera-rpi_src_ipa_rpi_cam_helper_librpi_ipa_cam_helper_a",
+-        "libcamera-rpi_src_ipa_rpi_common_librpi_ipa_common_a",
+-        "libcamera-rpi_src_ipa_rpi_controller_librpi_ipa_controller_a",
+-    ],
+-    local_include_dirs: [
+-        "include",
+-        "meson_generated/include",
+-        "meson_generated/include/libcamera",
+-        "meson_generated/include/libcamera/ipa",
+-        "src/ipa",
+-        "src/ipa/rpi",
+-        "src/ipa/rpi/pisp",
+-    ],
+-    soc_specific: true,
+-    relative_install_path: "libcamera/ipa",
+-    header_libs: ["libpisp_headers"],
+-    defaults: ["libcamera-rpi-defaults"],
++}
++
++prebuilt_etc {
++    name: "libcamera_softisp_tuning",
++    vendor: true,
++    src: "src/ipa/softisp/data/uncalibrated.yaml",
++    filename_from_src: true,
++    sub_dir: "libcamera/ipa/softisp",
+ }
+ 
+ cc_library_shared {
+@@ -330,13 +198,13 @@ cc_library_shared {
+         "src/android/jpeg/exif.cpp",
+         "src/android/jpeg/post_processor_jpeg.cpp",
+         "src/android/jpeg/thumbnailer.cpp",
+-        "src/android/mm/generic_camera_buffer.cpp",
++        "src/android/mm/android_camera_buffer.cpp",
+         "src/android/mm/generic_frame_buffer_allocator.cpp",
+-        "src/android/mm/graphic_buffer_allocator_stub.cpp",
+-        "src/android/yuv/post_processor_yuv.cpp",
++        "src/android/yuv/*.cpp",
+     ],
+     cflags: [
+         "-DHAVE_LIBJPEG",
++        "-DHAVE_ANDROID_SOFTISP",
+         "-DLIBCAMERA_BASE_PRIVATE",
+         "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST",
+         "-Wextra-semi",
+@@ -349,16 +217,16 @@ cc_library_shared {
+         "libcamera-base",
+         "libexif",
+         "libjpeg",
+-        "libyuv_chromium",
++        "libyuv",
++        "libui",
++        "libutils",
++        "libhardware",
++        "libcutils",
++        "libcamera_metadata",
+     ],
+-    static_libs: ["libcamera-rpi_src_android_libcamera_metadata_a"],
++    header_libs: ["libhardware_headers"],
+     local_include_dirs: [
+         "include",
+-        "include/android/frameworks/native/libs/ui/include",
+-        "include/android/hardware/libhardware/include",
+-        "include/android/metadata",
+-        "include/android/system/core/include",
+-        "include/android/system/core/libutils/include",
+         "meson_generated/include",
+         "meson_generated/include/libcamera",
+         "meson_generated/include/libcamera/ipa",
+diff --git a/meson_generated/config.h b/meson_generated/config.h
+index 21f746e683893bff73ea470187b8d077e8564711..dcbebca68d073028710f0fa0e26891682d1318ea 100644
+--- a/meson_generated/config.h
++++ b/meson_generated/config.h
+@@ -19,9 +19,9 @@
+ 
+ #define HAVE_POSIX_IOCTL 1
+ 
+-#define IPA_CONFIG_DIR "/vendor/etc/libcamera/ipa:/usr/local/share/libcamera/ipa"
++#define IPA_CONFIG_DIR "/vendor/etc/libcamera/ipa"
+ 
+-#define IPA_MODULE_DIR "/usr/local/lib/libcamera/ipa"
++#define IPA_MODULE_DIR "/vendor/lib64/libcamera/ipa"
+ 
+ #define IPA_PROXY_DIR "/usr/local/libexec/libcamera"
+ 
+diff --git a/meson_generated/include/libcamera/ipa/softisp_ipa_interface.h b/meson_generated/include/libcamera/ipa/softisp_ipa_interface.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec928c34cd41daa1538a2f1835a56f3fb4a3066c
+--- /dev/null
++++ b/meson_generated/include/libcamera/ipa/softisp_ipa_interface.h
+@@ -0,0 +1,120 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2020, Google Inc.
++ *
++ * Image Processing Algorithm interface for softisp
++ *
++ * This file is auto-generated. Do not edit.
++ */
++
++#pragma once
++
++
++#include <string>
++#include <type_traits>
++#include <utility>
++
++
++#include <libcamera/base/flags.h>
++#include <libcamera/base/signal.h>
++
++#include <libcamera/controls.h>
++#include <libcamera/framebuffer.h>
++#include <libcamera/geometry.h>
++
++#include <libcamera/ipa/core_ipa_interface.h>
++#include <libcamera/ipa/ipa_interface.h>
++
++namespace libcamera {
++
++namespace ipa {
++
++namespace softisp {
++
++
++
++
++enum class _SoftIspCmd {
++	Exit = 0,
++	Init = 1,
++	Start = 2,
++	Stop = 3,
++	Configure = 4,
++	QueueRequest = 5,
++	ComputeParams = 6,
++	ProcessStats = 7,
++};
++
++enum class _SoftIspEventCmd {
++	SetSensorControls = 1,
++	ParamsComputed = 2,
++	MetadataReady = 3,
++};
++
++
++struct IPAConfigInfo
++{
++public:
++#ifndef __DOXYGEN__
++	IPAConfigInfo() = default;
++
++	template<
++		typename T1 = ControlInfoMap,
++		std::enable_if_t<std::is_convertible_v<T1&&, ControlInfoMap>> * = nullptr
++	>
++	IPAConfigInfo(T1 &&_sensorControls)
++		: sensorControls(std::forward<T1>(_sensorControls))
++	{
++	}
++#endif
++
++
++	ControlInfoMap sensorControls;
++};
++
++class IPASoftIspInterface : public IPAInterface
++{
++public:
++
++	virtual int32_t init(
++		const IPASettings &settings,
++		const SharedFD &fdStats,
++		const SharedFD &fdParams,
++		const IPACameraSensorInfo &sensorInfo,
++		const ControlInfoMap &sensorControls,
++		ControlInfoMap *ipaControls,
++		bool *ccmEnabled,
++		bool *lscEnabled) = 0;
++
++	virtual int32_t start() = 0;
++
++	virtual void stop() = 0;
++
++	virtual int32_t configure(
++		const IPAConfigInfo &configInfo,
++		ControlInfoMap *ipaControls) = 0;
++
++	virtual void queueRequest(
++		const uint32_t frame,
++		const ControlList &sensorControls) = 0;
++
++	virtual void computeParams(
++		const uint32_t frame) = 0;
++
++	virtual void processStats(
++		const uint32_t frame,
++		const uint32_t bufferId,
++		const ControlList &sensorControls) = 0;
++
++	Signal<const ControlList &> setSensorControls;
++
++	Signal<uint32_t> paramsComputed;
++
++	Signal<uint32_t, const ControlList &> metadataReady;
++};
++
++} /* namespace softisp */
++
++} /* namespace ipa */
++
++} /* namespace libcamera */
+\ No newline at end of file
+diff --git a/meson_generated/include/libcamera/ipa/softisp_ipa_proxy.h b/meson_generated/include/libcamera/ipa/softisp_ipa_proxy.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..27c42a4b25f7710b7a65742b792c087e0997bf82
+--- /dev/null
++++ b/meson_generated/include/libcamera/ipa/softisp_ipa_proxy.h
+@@ -0,0 +1,218 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2020, Google Inc.
++ *
++ * Image Processing Algorithm proxy for softisp
++ *
++ * This file is auto-generated. Do not edit.
++ */
++
++#pragma once
++
++#include <libcamera/ipa/ipa_interface.h>
++#include <libcamera/ipa/softisp_ipa_interface.h>
++
++#include <libcamera/base/object.h>
++#include <libcamera/base/thread.h>
++
++#include "libcamera/internal/control_serializer.h"
++#include "libcamera/internal/ipa_proxy.h"
++#include "libcamera/internal/ipc_pipe.h"
++#include "libcamera/internal/ipc_pipe_unixsocket.h"
++#include "libcamera/internal/ipc_unixsocket.h"
++
++namespace libcamera {
++
++namespace ipa {
++
++namespace softisp {
++
++
++class IPAProxySoftIspThreaded;
++class IPAProxySoftIspIsolated;
++
++class IPAProxySoftIsp : public IPAProxy, public IPASoftIspInterface, public Object
++{
++public:
++	static constexpr const char *name() { return "softisp"; }
++
++	using Threaded = IPAProxySoftIspThreaded;
++	using Isolated = IPAProxySoftIspIsolated;
++
++protected:
++	using IPAProxy::IPAProxy;
++};
++
++class IPAProxySoftIspThreaded : public IPAProxySoftIsp
++{
++public:
++	IPAProxySoftIspThreaded(IPAModule *ipam, const CameraManager &cm);
++	~IPAProxySoftIspThreaded();
++
++
++        int32_t init(
++        	const IPASettings &settings,
++        	const SharedFD &fdStats,
++        	const SharedFD &fdParams,
++        	const IPACameraSensorInfo &sensorInfo,
++        	const ControlInfoMap &sensorControls,
++        	ControlInfoMap *ipaControls,
++        	bool *ccmEnabled,
++        	bool *lscEnabled) override;
++
++        int32_t start() override;
++
++        void stop() override;
++
++        int32_t configure(
++        	const IPAConfigInfo &configInfo,
++        	ControlInfoMap *ipaControls) override;
++
++        void queueRequest(
++        	const uint32_t frame,
++        	const ControlList &sensorControls) override;
++
++        void computeParams(
++        	const uint32_t frame) override;
++
++        void processStats(
++        	const uint32_t frame,
++        	const uint32_t bufferId,
++        	const ControlList &sensorControls) override;
++
++
++private:
++
++        void setSensorControlsHandler(
++        	const ControlList &sensorControls);
++
++        void paramsComputedHandler(
++        	const uint32_t frame);
++
++        void metadataReadyHandler(
++        	const uint32_t frame,
++        	const ControlList &metadata);
++
++
++	/* Helper class to invoke async functions in another thread. */
++	class ThreadProxy : public Object
++	{
++	public:
++		ThreadProxy()
++			: ipa_(nullptr)
++		{
++		}
++
++		void setIPA(IPASoftIspInterface *ipa)
++		{
++			ipa_ = ipa;
++		}
++
++		void stop()
++		{
++			ipa_->stop();
++		}
++
++		int32_t start()
++		{
++			return ipa_->start();
++		}
++		void queueRequest(
++                	const uint32_t frame,
++                	const ControlList &sensorControls)
++		{
++			ipa_->queueRequest(frame, sensorControls);
++		}
++		void computeParams(
++                	const uint32_t frame)
++		{
++			ipa_->computeParams(frame);
++		}
++		void processStats(
++                	const uint32_t frame,
++                	const uint32_t bufferId,
++                	const ControlList &sensorControls)
++		{
++			ipa_->processStats(frame, bufferId, sensorControls);
++		}
++
++	private:
++		IPASoftIspInterface *ipa_;
++	};
++
++	Thread thread_;
++	ThreadProxy proxy_;
++	std::unique_ptr<IPASoftIspInterface> ipa_;
++};
++
++class IPAProxySoftIspIsolated : public IPAProxySoftIsp
++{
++public:
++	IPAProxySoftIspIsolated(IPAModule *ipam, const CameraManager &cm);
++	~IPAProxySoftIspIsolated();
++
++
++        int32_t init(
++        	const IPASettings &settings,
++        	const SharedFD &fdStats,
++        	const SharedFD &fdParams,
++        	const IPACameraSensorInfo &sensorInfo,
++        	const ControlInfoMap &sensorControls,
++        	ControlInfoMap *ipaControls,
++        	bool *ccmEnabled,
++        	bool *lscEnabled) override;
++
++        int32_t start() override;
++
++        void stop() override;
++
++        int32_t configure(
++        	const IPAConfigInfo &configInfo,
++        	ControlInfoMap *ipaControls) override;
++
++        void queueRequest(
++        	const uint32_t frame,
++        	const ControlList &sensorControls) override;
++
++        void computeParams(
++        	const uint32_t frame) override;
++
++        void processStats(
++        	const uint32_t frame,
++        	const uint32_t bufferId,
++        	const ControlList &sensorControls) override;
++
++
++private:
++	void recvMessage(const IPCMessage &data);
++
++
++	void setSensorControlsHandler(
++		std::vector<uint8_t>::const_iterator data,
++		size_t dataSize,
++		const std::vector<SharedFD> &fds);
++
++	void paramsComputedHandler(
++		std::vector<uint8_t>::const_iterator data,
++		size_t dataSize,
++		const std::vector<SharedFD> &fds);
++
++	void metadataReadyHandler(
++		std::vector<uint8_t>::const_iterator data,
++		size_t dataSize,
++		const std::vector<SharedFD> &fds);
++
++
++	std::unique_ptr<IPCPipeUnixSocket> ipc_;
++
++	ControlSerializer controlSerializer_;
++
++
++	uint32_t seq_;
++};
++
++} /* namespace softisp */
++
++} /* namespace ipa */
++
++} /* namespace libcamera */
+\ No newline at end of file
+diff --git a/meson_generated/include/libcamera/ipa/softisp_ipa_serializer.h b/meson_generated/include/libcamera/ipa/softisp_ipa_serializer.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f687d92f4de15a517d09353101d5a5395dd2e746
+--- /dev/null
++++ b/meson_generated/include/libcamera/ipa/softisp_ipa_serializer.h
+@@ -0,0 +1,110 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2020, Google Inc.
++ *
++ * Image Processing Algorithm data serializer for softisp
++ *
++ * This file is auto-generated. Do not edit.
++ */
++
++#pragma once
++
++#include <tuple>
++#include <vector>
++
++#include <libcamera/ipa/softisp_ipa_interface.h>
++#include <libcamera/ipa/core_ipa_serializer.h>
++
++#include "libcamera/internal/control_serializer.h"
++#include "libcamera/internal/ipa_data_serializer.h"
++
++namespace libcamera {
++
++LOG_DECLARE_CATEGORY(IPADataSerializer)
++
++template<>
++class IPADataSerializer<ipa::softisp::IPAConfigInfo>
++{
++public:
++	static std::tuple<std::vector<uint8_t>, std::vector<SharedFD>>
++	serialize(const ipa::softisp::IPAConfigInfo &data,
++		  ControlSerializer *cs)
++	{
++		std::vector<uint8_t> retData;
++
++		if (data.sensorControls.size() > 0) {
++			std::vector<uint8_t> sensorControls;
++			std::tie(sensorControls, std::ignore) =
++				IPADataSerializer<ControlInfoMap>::serialize(data.sensorControls, cs);
++			appendPOD<uint32_t>(retData, sensorControls.size());
++			retData.insert(retData.end(), sensorControls.begin(), sensorControls.end());
++		} else {
++			appendPOD<uint32_t>(retData, 0);
++		}
++
++		return {retData, {}};
++	}
++
++	static ipa::softisp::IPAConfigInfo
++	deserialize(std::vector<uint8_t> &data,
++		    ControlSerializer *cs)
++	{
++		return IPADataSerializer<ipa::softisp::IPAConfigInfo>::deserialize(data.cbegin(), data.cend(), cs);
++	}
++
++
++	static ipa::softisp::IPAConfigInfo
++	deserialize(std::vector<uint8_t>::const_iterator dataBegin,
++		    std::vector<uint8_t>::const_iterator dataEnd,
++		    ControlSerializer *cs)
++	{
++		ipa::softisp::IPAConfigInfo ret;
++		std::vector<uint8_t>::const_iterator m = dataBegin;
++
++		size_t dataSize = std::distance(dataBegin, dataEnd);
++
++		if (dataSize < 4) {
++			LOG(IPADataSerializer, Error)
++				<< "Failed to deserialize " << "sensorControlsSize"
++				<< ": not enough data, expected "
++				<< (4) << ", got " << (dataSize);
++			return ret;
++		}
++		const size_t sensorControlsSize = readPOD<uint32_t>(m, 0, dataEnd);
++		m += 4;
++		dataSize -= 4;
++		if (dataSize < sensorControlsSize) {
++			LOG(IPADataSerializer, Error)
++				<< "Failed to deserialize " << "sensorControls"
++				<< ": not enough data, expected "
++				<< (sensorControlsSize) << ", got " << (dataSize);
++			return ret;
++		}
++		if (sensorControlsSize > 0)
++			ret.sensorControls =
++				IPADataSerializer<ControlInfoMap>::deserialize(m, m + sensorControlsSize, cs);
++
++		return ret;
++	}
++
++	static ipa::softisp::IPAConfigInfo
++	deserialize(std::vector<uint8_t> &data,
++		    [[maybe_unused]] std::vector<SharedFD> &fds,
++		    ControlSerializer *cs = nullptr)
++	{
++		return IPADataSerializer<ipa::softisp::IPAConfigInfo>::deserialize(data.cbegin(), data.cend(), cs);
++	}
++
++	static ipa::softisp::IPAConfigInfo
++	deserialize(std::vector<uint8_t>::const_iterator dataBegin,
++		    std::vector<uint8_t>::const_iterator dataEnd,
++		    [[maybe_unused]] std::vector<SharedFD>::const_iterator fdsBegin,
++		    [[maybe_unused]] std::vector<SharedFD>::const_iterator fdsEnd,
++		    ControlSerializer *cs = nullptr)
++	{
++		return IPADataSerializer<ipa::softisp::IPAConfigInfo>::deserialize(dataBegin, dataEnd, cs);
++	}
++};
++
++
++} /* namespace libcamera */
+\ No newline at end of file
+diff --git a/meson_generated/src/libcamera/proxy/softisp_ipa_proxy.cpp b/meson_generated/src/libcamera/proxy/softisp_ipa_proxy.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8286ef4e2cbc3df447ad560f487a8ef741ebfe06
+--- /dev/null
++++ b/meson_generated/src/libcamera/proxy/softisp_ipa_proxy.cpp
+@@ -0,0 +1,569 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2020, Google Inc.
++ *
++ * Image Processing Algorithm proxy for softisp
++ *
++ * This file is auto-generated. Do not edit.
++ */
++
++#include <libcamera/ipa/softisp_ipa_proxy.h>
++
++#include <memory>
++#include <string>
++#include <vector>
++
++#include <libcamera/ipa/ipa_module_info.h>
++#include <libcamera/ipa/softisp_ipa_interface.h>
++#include <libcamera/ipa/softisp_ipa_serializer.h>
++
++#include <libcamera/base/log.h>
++#include <libcamera/base/thread.h>
++
++#include "libcamera/internal/control_serializer.h"
++#include "libcamera/internal/ipa_data_serializer.h"
++#include "libcamera/internal/ipa_module.h"
++#include "libcamera/internal/ipa_proxy.h"
++#include "libcamera/internal/ipc_pipe.h"
++#include "libcamera/internal/ipc_pipe_unixsocket.h"
++#include "libcamera/internal/ipc_unixsocket.h"
++#include "libcamera/internal/process.h"
++
++namespace libcamera {
++
++LOG_DECLARE_CATEGORY(IPAProxy)
++
++namespace ipa {
++
++namespace softisp {
++
++
++IPAProxySoftIspThreaded::IPAProxySoftIspThreaded(IPAModule *ipam, const CameraManager &cm)
++	: IPAProxySoftIsp(ipam, cm), thread_("IPAProxySoftIsp")
++{
++	LOG(IPAProxy, Debug)
++		<< "initializing softisp proxy in thread: loading IPA from "
++		<< ipam->path();
++
++	if (!ipam->load())
++		return;
++
++	IPAInterface *ipai = ipam->createInterface();
++	if (!ipai) {
++		LOG(IPAProxy, Error)
++			<< "Failed to create IPA context for " << ipam->path();
++		return;
++	}
++
++	ipa_ = std::unique_ptr<IPASoftIspInterface>(static_cast<IPASoftIspInterface *>(ipai));
++	proxy_.setIPA(ipa_.get());
++
++
++	ipa_->setSensorControls.connect(this, &IPAProxySoftIspThreaded::setSensorControlsHandler);
++	ipa_->paramsComputed.connect(this, &IPAProxySoftIspThreaded::paramsComputedHandler);
++	ipa_->metadataReady.connect(this, &IPAProxySoftIspThreaded::metadataReadyHandler);
++
++	valid_ = true;
++}
++
++IPAProxySoftIspThreaded::~IPAProxySoftIspThreaded() = default;
++
++
++int32_t IPAProxySoftIspThreaded::init(
++	const IPASettings &settings,
++	const SharedFD &fdStats,
++	const SharedFD &fdParams,
++	const IPACameraSensorInfo &sensorInfo,
++	const ControlInfoMap &sensorControls,
++	ControlInfoMap *ipaControls,
++	bool *ccmEnabled,
++	bool *lscEnabled)
++{
++	int32_t _ret = ipa_->init(settings, fdStats, fdParams, sensorInfo, sensorControls, ipaControls, ccmEnabled, lscEnabled);
++
++	proxy_.moveToThread(&thread_);
++
++	return _ret;
++}
++
++int32_t IPAProxySoftIspThreaded::start()
++{
++	state_ = ProxyRunning;
++	thread_.start();
++
++	return proxy_.invokeMethod(&ThreadProxy::start, ConnectionTypeBlocking);
++}
++
++void IPAProxySoftIspThreaded::stop()
++{
++	ASSERT(state_ != ProxyStopping);
++	if (state_ != ProxyRunning)
++		return;
++
++	state_ = ProxyStopping;
++
++	proxy_.invokeMethod(&ThreadProxy::stop, ConnectionTypeBlocking);
++
++	thread_.exit();
++	thread_.wait();
++
++	Thread::current()->dispatchMessages(Message::Type::InvokeMessage, this);
++
++	state_ = ProxyStopped;
++}
++
++int32_t IPAProxySoftIspThreaded::configure(
++	const IPAConfigInfo &configInfo,
++	ControlInfoMap *ipaControls)
++{
++	return ipa_->configure(configInfo, ipaControls);
++
++}
++
++void IPAProxySoftIspThreaded::queueRequest(
++	const uint32_t frame,
++	const ControlList &sensorControls)
++{
++	ASSERT(state_ == ProxyRunning);
++	proxy_.invokeMethod(&ThreadProxy::queueRequest, ConnectionTypeQueued, frame, sensorControls);
++}
++
++void IPAProxySoftIspThreaded::computeParams(
++	const uint32_t frame)
++{
++	ASSERT(state_ == ProxyRunning);
++	proxy_.invokeMethod(&ThreadProxy::computeParams, ConnectionTypeQueued, frame);
++}
++
++void IPAProxySoftIspThreaded::processStats(
++	const uint32_t frame,
++	const uint32_t bufferId,
++	const ControlList &sensorControls)
++{
++	ASSERT(state_ == ProxyRunning);
++	proxy_.invokeMethod(&ThreadProxy::processStats, ConnectionTypeQueued, frame, bufferId, sensorControls);
++}
++
++
++
++void IPAProxySoftIspThreaded::setSensorControlsHandler(
++	const ControlList &sensorControls)
++{
++	ASSERT(state_ != ProxyStopped);
++	setSensorControls.emit(sensorControls);
++}
++
++void IPAProxySoftIspThreaded::paramsComputedHandler(
++	const uint32_t frame)
++{
++	ASSERT(state_ != ProxyStopped);
++	paramsComputed.emit(frame);
++}
++
++void IPAProxySoftIspThreaded::metadataReadyHandler(
++	const uint32_t frame,
++	const ControlList &metadata)
++{
++	ASSERT(state_ != ProxyStopped);
++	metadataReady.emit(frame, metadata);
++}
++
++
++/* ========================================================================== */
++
++IPAProxySoftIspIsolated::IPAProxySoftIspIsolated(IPAModule *ipam, const CameraManager &cm)
++	: IPAProxySoftIsp(ipam, cm),
++	  controlSerializer_(ControlSerializer::Role::Proxy), seq_(0)
++{
++	LOG(IPAProxy, Debug)
++		<< "initializing softisp proxy in isolation: loading IPA from "
++		<< ipam->path();
++
++	const std::string proxyWorkerPath = resolvePath("softisp_ipa_proxy");
++	if (proxyWorkerPath.empty()) {
++		LOG(IPAProxy, Error) << "Failed to get proxy worker path";
++		return;
++	}
++
++	auto ipc = std::make_unique<IPCPipeUnixSocket>(ipam->path().c_str(),
++						       proxyWorkerPath.c_str());
++	if (!ipc->isConnected()) {
++		LOG(IPAProxy, Error) << "Failed to create IPCPipe";
++		return;
++	}
++
++	ipc->recv.connect(this, &IPAProxySoftIspIsolated::recvMessage);
++
++	ipc_ = std::move(ipc);
++	valid_ = true;
++}
++
++IPAProxySoftIspIsolated::~IPAProxySoftIspIsolated()
++{
++	if (ipc_) {
++		IPCMessage::Header header =
++			{ static_cast<uint32_t>(_SoftIspCmd::Exit), seq_++ };
++		IPCMessage msg(header);
++		ipc_->sendAsync(msg);
++	}
++}
++
++
++int32_t IPAProxySoftIspIsolated::init(
++	const IPASettings &settings,
++	const SharedFD &fdStats,
++	const SharedFD &fdParams,
++	const IPACameraSensorInfo &sensorInfo,
++	const ControlInfoMap &sensorControls,
++	ControlInfoMap *ipaControls,
++	bool *ccmEnabled,
++	bool *lscEnabled)
++{
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::Init), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++	IPCMessage _ipcOutputBuf;
++
++
++	std::vector<uint8_t> settingsBuf;
++	std::tie(settingsBuf, std::ignore) =
++		IPADataSerializer<libcamera::IPASettings>::serialize(settings);
++	std::vector<uint8_t> fdStatsBuf;
++	std::vector<SharedFD> fdStatsFds;
++	std::tie(fdStatsBuf, fdStatsFds) =
++		IPADataSerializer<libcamera::SharedFD>::serialize(fdStats);
++	std::vector<uint8_t> fdParamsBuf;
++	std::vector<SharedFD> fdParamsFds;
++	std::tie(fdParamsBuf, fdParamsFds) =
++		IPADataSerializer<libcamera::SharedFD>::serialize(fdParams);
++	std::vector<uint8_t> sensorInfoBuf;
++	std::tie(sensorInfoBuf, std::ignore) =
++		IPADataSerializer<libcamera::IPACameraSensorInfo>::serialize(sensorInfo);
++	std::vector<uint8_t> sensorControlsBuf;
++	std::tie(sensorControlsBuf, std::ignore) =
++		IPADataSerializer<libcamera::ControlInfoMap>::serialize(sensorControls, &controlSerializer_);
++	appendPOD<uint32_t>(_ipcInputBuf.data(), settingsBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), fdStatsBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), fdStatsFds.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), fdParamsBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), fdParamsFds.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), sensorInfoBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), sensorControlsBuf.size());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), settingsBuf.begin(), settingsBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), fdStatsBuf.begin(), fdStatsBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), fdParamsBuf.begin(), fdParamsBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), sensorInfoBuf.begin(), sensorInfoBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), sensorControlsBuf.begin(), sensorControlsBuf.end());
++	_ipcInputBuf.fds().insert(_ipcInputBuf.fds().end(), fdStatsFds.begin(), fdStatsFds.end());
++	_ipcInputBuf.fds().insert(_ipcInputBuf.fds().end(), fdParamsFds.begin(), fdParamsFds.end());
++
++
++	int _ret = ipc_->sendSync(_ipcInputBuf, &_ipcOutputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call init: " << _ret;
++		return static_cast<int32_t>(_ret);
++	}
++
++	int32_t _retValue = IPADataSerializer<int32_t>::deserialize(_ipcOutputBuf.data(), 0);
++
++
++	[[maybe_unused]] const size_t ipaControlsBufSize = readPOD<uint32_t>(_ipcOutputBuf.data(), 4);
++	[[maybe_unused]] const size_t ccmEnabledBufSize = readPOD<uint32_t>(_ipcOutputBuf.data(), 8);
++	[[maybe_unused]] const size_t lscEnabledBufSize = readPOD<uint32_t>(_ipcOutputBuf.data(), 12);
++
++	const size_t ipaControlsStart = 16;
++	const size_t ccmEnabledStart = ipaControlsStart + ipaControlsBufSize;
++	const size_t lscEnabledStart = ccmEnabledStart + ccmEnabledBufSize;
++
++
++	if (ipaControls) {
++                *ipaControls =
++                IPADataSerializer<libcamera::ControlInfoMap>::deserialize(
++                	_ipcOutputBuf.data().cbegin() + ipaControlsStart,
++                	_ipcOutputBuf.data().cbegin() + ipaControlsStart + ipaControlsBufSize,
++                	&controlSerializer_);
++	}
++
++	if (ccmEnabled) {
++                *ccmEnabled =
++                IPADataSerializer<bool>::deserialize(
++                	_ipcOutputBuf.data().cbegin() + ccmEnabledStart,
++                	_ipcOutputBuf.data().cbegin() + ccmEnabledStart + ccmEnabledBufSize);
++	}
++
++	if (lscEnabled) {
++                *lscEnabled =
++                IPADataSerializer<bool>::deserialize(
++                	_ipcOutputBuf.data().cbegin() + lscEnabledStart,
++                	_ipcOutputBuf.data().cend());
++	}
++
++
++	return _retValue;
++
++}
++
++
++int32_t IPAProxySoftIspIsolated::start()
++{
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::Start), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++	IPCMessage _ipcOutputBuf;
++
++
++
++
++	int _ret = ipc_->sendSync(_ipcInputBuf, &_ipcOutputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call start: " << _ret;
++		return static_cast<int32_t>(_ret);
++	}
++
++	int32_t _retValue = IPADataSerializer<int32_t>::deserialize(_ipcOutputBuf.data(), 0);
++
++
++
++
++
++
++	return _retValue;
++
++}
++
++
++void IPAProxySoftIspIsolated::stop()
++{
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::Stop), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++
++
++
++
++	int _ret = ipc_->sendSync(_ipcInputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call stop: " << _ret;
++		return;
++	}
++}
++
++
++int32_t IPAProxySoftIspIsolated::configure(
++	const IPAConfigInfo &configInfo,
++	ControlInfoMap *ipaControls)
++{
++	controlSerializer_.reset();
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::Configure), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++	IPCMessage _ipcOutputBuf;
++
++
++	std::vector<uint8_t> configInfoBuf;
++	std::tie(configInfoBuf, std::ignore) =
++		IPADataSerializer<ipa::softisp::IPAConfigInfo>::serialize(configInfo, &controlSerializer_);
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), configInfoBuf.begin(), configInfoBuf.end());
++
++
++	int _ret = ipc_->sendSync(_ipcInputBuf, &_ipcOutputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call configure: " << _ret;
++		return static_cast<int32_t>(_ret);
++	}
++
++	int32_t _retValue = IPADataSerializer<int32_t>::deserialize(_ipcOutputBuf.data(), 0);
++
++
++
++	const size_t ipaControlsStart = 4;
++
++
++	if (ipaControls) {
++                *ipaControls =
++                IPADataSerializer<libcamera::ControlInfoMap>::deserialize(
++                	_ipcOutputBuf.data().cbegin() + ipaControlsStart,
++                	_ipcOutputBuf.data().cend(),
++                	&controlSerializer_);
++	}
++
++
++	return _retValue;
++
++}
++
++
++void IPAProxySoftIspIsolated::queueRequest(
++	const uint32_t frame,
++	const ControlList &sensorControls)
++{
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::QueueRequest), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++
++
++	std::vector<uint8_t> frameBuf;
++	std::tie(frameBuf, std::ignore) =
++		IPADataSerializer<uint32_t>::serialize(frame);
++	std::vector<uint8_t> sensorControlsBuf;
++	std::tie(sensorControlsBuf, std::ignore) =
++		IPADataSerializer<libcamera::ControlList>::serialize(sensorControls, &controlSerializer_);
++	appendPOD<uint32_t>(_ipcInputBuf.data(), frameBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), sensorControlsBuf.size());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), frameBuf.begin(), frameBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), sensorControlsBuf.begin(), sensorControlsBuf.end());
++
++
++	int _ret = ipc_->sendAsync(_ipcInputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call queueRequest: " << _ret;
++		return;
++	}
++}
++
++
++void IPAProxySoftIspIsolated::computeParams(
++	const uint32_t frame)
++{
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::ComputeParams), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++
++
++	std::vector<uint8_t> frameBuf;
++	std::tie(frameBuf, std::ignore) =
++		IPADataSerializer<uint32_t>::serialize(frame);
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), frameBuf.begin(), frameBuf.end());
++
++
++	int _ret = ipc_->sendAsync(_ipcInputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call computeParams: " << _ret;
++		return;
++	}
++}
++
++
++void IPAProxySoftIspIsolated::processStats(
++	const uint32_t frame,
++	const uint32_t bufferId,
++	const ControlList &sensorControls)
++{
++	IPCMessage::Header _header = { static_cast<uint32_t>(_SoftIspCmd::ProcessStats), seq_++ };
++	IPCMessage _ipcInputBuf(_header);
++
++
++	std::vector<uint8_t> frameBuf;
++	std::tie(frameBuf, std::ignore) =
++		IPADataSerializer<uint32_t>::serialize(frame);
++	std::vector<uint8_t> bufferIdBuf;
++	std::tie(bufferIdBuf, std::ignore) =
++		IPADataSerializer<uint32_t>::serialize(bufferId);
++	std::vector<uint8_t> sensorControlsBuf;
++	std::tie(sensorControlsBuf, std::ignore) =
++		IPADataSerializer<libcamera::ControlList>::serialize(sensorControls, &controlSerializer_);
++	appendPOD<uint32_t>(_ipcInputBuf.data(), frameBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), bufferIdBuf.size());
++	appendPOD<uint32_t>(_ipcInputBuf.data(), sensorControlsBuf.size());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), frameBuf.begin(), frameBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), bufferIdBuf.begin(), bufferIdBuf.end());
++	_ipcInputBuf.data().insert(_ipcInputBuf.data().end(), sensorControlsBuf.begin(), sensorControlsBuf.end());
++
++
++	int _ret = ipc_->sendAsync(_ipcInputBuf);
++	if (_ret < 0) {
++		LOG(IPAProxy, Error) << "Failed to call processStats: " << _ret;
++		return;
++	}
++}
++
++
++
++void IPAProxySoftIspIsolated::recvMessage(const IPCMessage &data)
++{
++	size_t dataSize = data.data().size();
++	_SoftIspEventCmd _cmd = static_cast<_SoftIspEventCmd>(data.header().cmd);
++
++	switch (_cmd) {
++	case _SoftIspEventCmd::SetSensorControls: {
++		setSensorControlsHandler(data.data().cbegin(), dataSize, data.fds());
++		break;
++	}
++	case _SoftIspEventCmd::ParamsComputed: {
++		paramsComputedHandler(data.data().cbegin(), dataSize, data.fds());
++		break;
++	}
++	case _SoftIspEventCmd::MetadataReady: {
++		metadataReadyHandler(data.data().cbegin(), dataSize, data.fds());
++		break;
++	}
++	default:
++		LOG(IPAProxy, Error) << "Unknown command " << static_cast<uint32_t>(_cmd);
++	}
++}
++
++
++void IPAProxySoftIspIsolated::setSensorControlsHandler(
++	[[maybe_unused]] std::vector<uint8_t>::const_iterator data,
++	[[maybe_unused]] size_t dataSize,
++	[[maybe_unused]] const std::vector<SharedFD> &fds)
++{
++
++
++	const size_t sensorControlsStart = 0;
++
++
++	ControlList sensorControls =
++        IPADataSerializer<libcamera::ControlList>::deserialize(
++        	data + sensorControlsStart,
++        	data + dataSize,
++        	&controlSerializer_);
++
++	setSensorControls.emit(sensorControls);
++}
++
++void IPAProxySoftIspIsolated::paramsComputedHandler(
++	[[maybe_unused]] std::vector<uint8_t>::const_iterator data,
++	[[maybe_unused]] size_t dataSize,
++	[[maybe_unused]] const std::vector<SharedFD> &fds)
++{
++
++
++	const size_t frameStart = 0;
++
++
++	uint32_t frame =
++        IPADataSerializer<uint32_t>::deserialize(
++        	data + frameStart,
++        	data + dataSize);
++
++	paramsComputed.emit(frame);
++}
++
++void IPAProxySoftIspIsolated::metadataReadyHandler(
++	[[maybe_unused]] std::vector<uint8_t>::const_iterator data,
++	[[maybe_unused]] size_t dataSize,
++	[[maybe_unused]] const std::vector<SharedFD> &fds)
++{
++
++	[[maybe_unused]] const size_t frameBufSize = readPOD<uint32_t>(data, 0, data + dataSize);
++	[[maybe_unused]] const size_t metadataBufSize = readPOD<uint32_t>(data, 4, data + dataSize);
++
++	const size_t frameStart = 8;
++	const size_t metadataStart = frameStart + frameBufSize;
++
++
++	uint32_t frame =
++        IPADataSerializer<uint32_t>::deserialize(
++        	data + frameStart,
++        	data + frameStart + frameBufSize);
++
++	ControlList metadata =
++        IPADataSerializer<libcamera::ControlList>::deserialize(
++        	data + metadataStart,
++        	data + metadataStart + metadataBufSize,
++        	&controlSerializer_);
++
++	metadataReady.emit(frame, metadata);
++}
++
++
++} /* namespace softisp */
++
++} /* namespace ipa */
++
++} /* namespace libcamera */
+\ No newline at end of file
+diff --git a/meson_generated/src/libcamera/version.cpp b/meson_generated/src/libcamera/version.cpp
+index 9e01a87301e8f94291c1ebc7f8a3a604f7e3a067..4e17a1087ad88b65846c0b68aeb0224f6d9c4ea9 100644
+--- a/meson_generated/src/libcamera/version.cpp
++++ b/meson_generated/src/libcamera/version.cpp
+@@ -11,6 +11,6 @@
+ 
+ namespace libcamera {
+ 
+-const std::string CameraManager::version_("v0.8.0+6559-c4bdc4a1");
++const std::string CameraManager::version_("v0.8.0+35-793e81e7");
+ 
+ } /* namespace libcamera */
+diff --git a/src/android/hal/provider/Android.bp b/src/android/hal/provider/Android.bp
+index ea3765521c7ac3186f4e603aeb843b6c90b98787..b189bc78bc27d5232eb035236300e79780436a94 100644
+--- a/src/android/hal/provider/Android.bp
++++ b/src/android/hal/provider/Android.bp
+@@ -67,33 +67,3 @@ prebuilt_etc {
+     sub_dir: "vintf",
+     installable: false,
+ }
+-
+-apex {
+-    name: "com.android.hardware.camera.libcamera",
+-    manifest: "apex_manifest.json",
+-    file_contexts: "apex_file_contexts",
+-    key: "com.android.hardware.key",
+-    certificate: ":com.android.hardware.certificate",
+-    updatable: false,
+-    vendor: true,
+-
+-    binaries: [
+-        "android.hardware.camera.provider-V1-libcamera-service",
+-    ],
+-    native_shared_libs: [
+-        "camera.libcamera",
+-    ] + select(soong_config_variable("libcamera", "ipa"), {
+-        "pisp": ["ipa_rpi_pisp"],
+-        "vc4": ["ipa_rpi_vc4"],
+-        default: [],
+-    }),
+-    prebuilts: [
+-        "android.hardware.camera.provider-V1-libcamera-service.rc",
+-        "android.hardware.camera.provider-V1-libcamera-service.xml",
+-        "backend_default_config.json",
+-    ] + select(soong_config_variable("libcamera", "ipa"), {
+-        "pisp": ["libcamera-rpi-ipa_rpi_pisp_data"],
+-        "vc4": ["libcamera-rpi-ipa_rpi_vc4_data"],
+-        default: [],
+-    }),
+-}
