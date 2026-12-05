@@ -1,0 +1,67 @@
+diff --git a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
+index 3738f3056f..90142a18f9 100644
+--- a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
++++ b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
+@@ -15,6 +15,8 @@
+  */
+ 
+ #define LOG_TAG "AHAL_StreamAlsaMonoPipe"
++#include <chrono>
++
+ #include <Log.h>
+ 
+ #include <media/AidlConversionCppNdk.h>
+@@ -42,7 +44,12 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
+ 
+ ::android::sp<::android::MonoPipe> StreamAlsaMonoPipe::makeSink(bool writeCanBlock) {
+     const ::android::NBAIO_Format format = getPipeFormat();
+-    auto sink = ::android::sp<::android::MonoPipe>::make(mBufferSizeFrames, format, writeCanBlock);
++    // The input thread writes whole ALSA reads while the client reads without
++    // blocking. With a pipe of a single buffer, a client read that lands
++    // before the next ALSA period completes finds it short and gets a buffer
++    // of silence. Leave room for several buffers on input.
++    const size_t pipeFrames = mIsInput ? mBufferSizeFrames * 4 : mBufferSizeFrames;
++    auto sink = ::android::sp<::android::MonoPipe>::make(pipeFrames, format, writeCanBlock);
+     const ::android::NBAIO_Format offers[1] = {format};
+     size_t numCounterOffers = 0;
+     ssize_t index = sink->negotiate(offers, 1, nullptr, numCounterOffers);
+@@ -103,6 +110,12 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
+     return ::android::OK;
+ }
+ 
++namespace {
++// Longer than one ALSA capture period, so that a read never times out while
++// the device is delivering data.
++constexpr int kInputReadTimeoutMs = 500;
++}  // namespace
++
+ ::android::status_t StreamAlsaMonoPipe::transfer(void* buffer, size_t frameCount,
+                                                  size_t* actualFrameCount, int32_t* latencyMs) {
+     if (mAlsaDeviceProxies.empty()) {
+@@ -114,8 +127,24 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
+     if (mIsInput) {
+         const size_t i = 0;  // For the input case, only support a single device.
+         LOG(VERBOSE) << __func__ << ": reading from sink " << i;
+-        ssize_t framesRead = mSources[i]->read(buffer, frameCount);
+-        LOG_IF(FATAL, framesRead < 0) << "Error reading from the pipe: " << framesRead;
++        // Capture data arrives in whole ALSA periods. Like a blocking ALSA
++        // read, wait for it (bounded, so a stalled device cannot hang the
++        // client) instead of returning a buffer padded with silence.
++        ssize_t framesRead = 0;
++        const auto deadline = std::chrono::steady_clock::now() +
++                              std::chrono::milliseconds(kInputReadTimeoutMs);
++        while (true) {
++            ssize_t ret = mSources[i]->read(static_cast<char*>(buffer) +
++                                                    framesRead * mFrameSizeBytes,
++                                            frameCount - framesRead);
++            LOG_IF(FATAL, ret < 0) << "Error reading from the pipe: " << ret;
++            framesRead += ret;
++            if (static_cast<size_t>(framesRead) >= frameCount || !mIoThreadIsRunning ||
++                std::chrono::steady_clock::now() >= deadline) {
++                break;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(2));
++        }
+         if (ssize_t framesMissing = static_cast<ssize_t>(frameCount) - framesRead;
+             framesMissing > 0) {
+             LOG(WARNING) << __func__ << ": incomplete data received, inserting " << framesMissing
