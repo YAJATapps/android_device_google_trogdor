@@ -1,0 +1,29 @@
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -1408,9 +1408,24 @@
+ 	 * smaller than 10^9 / minFps.
+ 	 */
+ 	int32_t minFps = std::ceil(1e9 / maxFrameDuration_);
+-	int32_t availableAeFpsTarget[] = {
++	std::vector<int32_t> availableAeFpsTarget = {
+ 		minFps, maxYUVFps, maxYUVFps, maxYUVFps,
+ 	};
++
++	/*
++	 * Sensors slightly slower than 30 FPS (the OV5675 runs at about 28)
++	 * leave applications that only offer standard video frame rates
++	 * (24, 30, ...) with no usable fixed range. Also advertise a fixed
++	 * 24 FPS range. The pipeline has no frame rate control, so frames
++	 * still arrive at the sensor rate with their real timestamps.
++	 *
++	 * The request templates use the first two ranges, so append it.
++	 */
++	if (maxYUVFps >= 24 && maxYUVFps < 30 && minFps <= 24) {
++		availableAeFpsTarget.push_back(24);
++		availableAeFpsTarget.push_back(24);
++	}
++
+ 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+ 				  availableAeFpsTarget);
+ 

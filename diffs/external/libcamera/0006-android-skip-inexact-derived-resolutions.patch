@@ -1,0 +1,21 @@
+diff --git a/src/android/camera_capabilities.cpp b/src/android/camera_capabilities.cpp
+--- a/src/android/camera_capabilities.cpp
++++ b/src/android/camera_capabilities.cpp
+@@ -543,6 +543,17 @@
+ 		    derivedSize.height < 240)
+ 			break;
+ 
++		/*
++		 * Skip derived sizes that are only close to a standard aspect
++		 * ratio, such as 1636x1232 from a 3272x2464 sensor. Applications
++		 * pick them as near-4:3 preview sizes, which makes them crop
++		 * other streams by a few pixels.
++		 */
++		bool exact = derivedSize.width * 3 == derivedSize.height * 4 ||
++			     derivedSize.width * 9 == derivedSize.height * 16;
++		if (!exact)
++			continue;
++
+ 		cameraResolutions.push_back(derivedSize);
+ 	}
+ 	cameraResolutions.push_back(maxRes);
